@@ -9,8 +9,6 @@ An engineering manual for building real-time audio software with coding agents. 
 - **Audience:** Software engineers, audio plugin builders, and agent-assisted DSP developers
 - **Scope:** C++20 DSP cores, host shells (VST3/AU/CLAP), and anti-Goodhart verification
 
-This Markdown edition omits the diagrams and plots of the PDF edition.
-
 ## Contents
 
 - [Preface: Why Agent-Built DSP Fails](#preface-why-agent-built-dsp-fails)
@@ -133,6 +131,10 @@ $$
 
 **Engineering meaning:** Whenever $\pi f D / f_s = (2m+1)\pi/2$, the response has an infinitely deep notch. A one-sample mismatch ($D=1$) rolls off the highs to $-\infty\text{ dB}$ at Nyquist. A four-sample mismatch puts notches at $6$ and $18\text{ kHz}$. Latency alignment must be sample-exact.
 
+![Figure 1: Magnitude response of an equal dry/wet mix when wet-path latency D is uncompensated. Even](./figures/01-comb-filtering-latency.png)
+
+*Figure 1: Magnitude response of an equal dry/wet mix when wet-path latency $D$ is uncompensated. Even a 1-sample offset attenuates $16\text{ kHz}$ by $6\text{ dB}$; a 4-sample offset notches out $6\text{ kHz}$.*
+
 ### Impulse Response, Convolution, and LTI Boundaries
 
 Feed a processor a unit impulse $\delta[n]$ ($\delta[0]=1$, and $\delta[n]=0$ for $n \neq 0$). If the processor is **Linear and Time-Invariant (LTI)**, its output is its **impulse response** $h[n]$, which fully characterizes the system. The response to any input $x[n]$ is given by discrete convolution:
@@ -167,6 +169,10 @@ $$
 
 Your plugin shares that budget with the audio driver, the DAW mixer, every other plugin, and scheduling jitter. One $1.5\text{ ms}$ stall starves the DAC buffer and causes an audible dropout.
 
+![Figure 2: Total system callback budget T_{text{budget}} = B / f_s across standard buffer sizes and s](./figures/02-callback-budget.png)
+
+*Figure 2: Total system callback budget $T_{\text{budget}} = B / f_s$ across standard buffer sizes and sample rates. At $192\text{ kHz}$ with a 64-sample buffer, the entire DAW has only $0.333\text{ ms}$ per callback.*
+
 ### Seven Forbidden Operations on the Audio Thread
 
 Most agent training data is Python, web, and desktop code, where convenience outranks determinism. Unsupervised, agents put all seven of these inside `processBlock()`:
@@ -188,6 +194,10 @@ Most agent training data is Python, web, and desktop code, where convenience out
 ### Separating Control and Audio Threads
 
 Real-time safety requires a strict boundary between the **Control World** (UI, preset loading, host setup, file I/O) and the **Audio World** (`processBlock()`).
+
+![Figure 3: The boundary separating non-real-time control threads from the hard real-time audio callba](./figures/03-control-vs-audio-thread.png)
+
+*Figure 3: The boundary separating non-real-time control threads from the hard real-time audio callback. Every crossing uses wait-free atomics or single-producer single-consumer (SPSC) ring buffers.*
 
 Enforce five concrete rules at this boundary:
 
@@ -215,6 +225,10 @@ Hidden allocations inside standard-library calls escape both human and agent rev
 
 Block order often matters more than the math inside each block. Reverb before distortion and reverb after distortion are different effects. A soft clipper *before* a compressor is the Vulf clone defect from the Preface.
 
+![Figure 4: Signal-flow comparison. Locking the block diagram in dsp-spec.md before coding prevents br](./figures/04-signal-flow-comparison.png)
+
+*Figure 4: Signal-flow comparison. Locking the block diagram in `dsp-spec.md` before coding prevents broken gain staging.*
+
 Asked about the $-2\text{ dBFS}$ ceiling, the agent cited Spotify’s $-1\text{ dBTP}$ loudness target to justify it. This book calls that failure mode **Corpus Rationalization**: defending a physics or architecture bug with a plausible but irrelevant rule of thumb from the training data.
 
 ### Four Rules for Gain Staging and Topology
@@ -231,7 +245,7 @@ Asked about the $-2\text{ dBFS}$ ceiling, the agent cited Spotify’s $-1\text{ 
 
 Agents usually implement bypass as an instant branch:
 
-``` {.c++ language="C++"}
+```cpp
 if (bypassed) return; // WRONG: clicks on toggle and breaks host PDC alignment
 ```
 
@@ -260,6 +274,10 @@ Consider a bright $10\text{ kHz}$ cymbal overtone passed through a naive odd-sym
 - $7f_0 = 70\text{ kHz} \implies |70 - 88.2| = 18.2\text{ kHz}$ (inharmonic alias)
 
 the plot shows this foldback. It causes the brittle harshness of naive distortion on cymbals and guitars.
+
+![Figure 5: Inharmonic aliasing foldback of a 10text{ kHz} tone through un-oversampled odd saturation](./figures/05-aliasing-foldback.png)
+
+*Figure 5: Inharmonic aliasing foldback of a $10\text{ kHz}$ tone through un-oversampled odd saturation at $44.1\text{ kHz}$. Harmonics $3f_0, 5f_0, 7f_0, 9f_0$ scatter across the audible band.*
 
 ### Oversampling and the Pre-Ringing Trade-Off
 
@@ -295,7 +313,7 @@ $$
 
 Because $-2|x| \le 0$, $e^{-2|x|} \in (0, 1]$ for *all* finite $x$, so the expression cannot overflow:
 
-``` {.c++ language="C++"}
+```cpp
 inline double adaaTanhF1(double x) noexcept {
     const double ax = std::abs(x);
     return ax + std::log1p(std::exp(-2.0 * ax)) - 0.693147180559945309417; // ln(2)
@@ -313,6 +331,10 @@ f_{\text{norm}}(x, g) = \frac{\tanh(g x)}{\tanh(g)}
 $$
 
 keeps full-scale peaks anchored near $\pm 1.0$ ($0\text{ dBFS}$) while progressively saturating lower levels.
+
+![Figure 6: Normalized hyperbolic tangent saturation curves compared against uncompensated tanh(6x)/6,](./figures/06-tanh-normalization.png)
+
+*Figure 6: Normalized hyperbolic tangent saturation curves compared against uncompensated $\tanh(6x)/6$, which collapses loud signals to $\pm 0.167$.*
 
 **Padé `fastTanh` overshoot and piecewise $C^1$ kinks:** To avoid `std::tanh`, agents often emit the rational Padé approximant $x(27 + x^2) / (27 + 9x^2)$. Its derivative reaches zero at $|x| = 3.0$ ($f(\pm 3) = \pm 1.0$), after which the curve bends *back upward* (reaching $1.0161$ at $x = 4.5$ and diverging linearly as $x/9$ if unclamped). Clamping at $\pm 4.5$ creates both overshoot and a step discontinuity; leaving it unclamped breaks soft limiting completely. Always clamp Padé `fastTanh` strictly at $|x| \le 3.0$, and verify monotonicity, boundedness, and $C^1$ slope continuity across every piecewise waveshaper or ceiling knee (for example, $t + (1-t)\tanh((x-t)/s)$ is $C^1$-smooth at $x=t$ only when $s = 1 - t$).
 
@@ -363,15 +385,23 @@ v_{\text{hp}} &= v_0 - k v_1 - v_2 \qquad (\text{Highpass})
 \end{align}
 $$
 
- Finally, update the two trapezoidal integrator states:
+Finally, update the two trapezoidal integrator states:
 
 $$
 s_1 \leftarrow 2 v_1 - s_1, \qquad s_2 \leftarrow 2 v_2 - s_2
 $$
 
-the plot plots the exact digital magnitude response $|H_{\text{LP}}(f)| = \left|(1 - w^2 + j w / Q)^{-1}\right|$ where $w = \tan(\pi f / f_s) / g$, confirming accurate resonant peaking and clean attenuation toward Nyquist.
+![Figure 7: Topology of the TPT Zero-Delay Feedback State Variable Filter. Solving the algebraic loops](./figures/07-zdf-svf-topology.png)
 
-``` {.c++ language="C++"}
+*Figure 7: Topology of the TPT Zero-Delay Feedback State Variable Filter. Solving the algebraic loops around $v_1$ and $v_2$ via $a_1, a_2, a_3$ preserves analog energy behavior.*
+
+The plot below shows the exact digital magnitude response $|H_{\text{LP}}(f)| = \left|(1 - w^2 + j w / Q)^{-1}\right|$ where $w = \tan(\pi f / f_s) / g$, confirming accurate resonant peaking and clean attenuation toward Nyquist.
+
+![Figure 8: Exact digital magnitude response of the ZDF-SVF lowpass filter at f_c = 2text{ kHz}, f_s =](./figures/08-zdf-svf-response.png)
+
+*Figure 8: Exact digital magnitude response of the ZDF-SVF lowpass filter at $f_c = 2\text{ kHz}$, $f_s = 48\text{ kHz}$ across four resonance settings.*
+
+```cpp
 struct ZdfSvf {
     double s1 = 0.0, s2 = 0.0;
     double a1 = 0.0, a2 = 0.0, a3 = 0.0, k = 1.0;
@@ -445,11 +475,15 @@ $$
 \left|H_{\text{cubic}}(f)\right| = \left|\frac{9}{8}\cos\!\left(\frac{\pi f}{f_s}\right) - \frac{1}{8}\cos\!\left(\frac{3\pi f}{f_s}\right)\right|
 $$
 
-the plot shows the resulting magnitude accuracy across the audio band.
+The plot below shows the resulting magnitude accuracy across the audio band.
+
+![Figure 9: Worst-case (t=0.5) high-frequency attenuation of Linear vs. Cubic Hermite vs. Thiran Allpa](./figures/09-fractional-delay-attenuation.png)
+
+*Figure 9: Worst-case ($t=0.5$) high-frequency attenuation of Linear vs. Cubic Hermite vs. Thiran Allpass fractional delay interpolation.*
 
 Given four consecutive samples $y_{-1}, y_0, y_1, y_2$ and fractional offset $t \in [0, 1)$ between $y_0$ and $y_1$, the auditable Cubic Hermite kernel is:
 
-``` {.c++ language="C++"}
+```cpp
 inline float cubicHermite(float ym1, float y0, float y1, float y2, float t) noexcept {
     const float c0 = y0;
     const float c1 = 0.5f * (y1 - ym1);
@@ -463,7 +497,7 @@ inline float cubicHermite(float ym1, float y0, float y1, float y2, float t) noex
 
 Size every circular buffer to a power of two $N = 2^k > D_{\max} + 4$ and index it using **unsigned** integer arithmetic and a bitmask:
 
-``` {.c++ language="C++"}
+```cpp
 const uint32_t mask = static_cast<uint32_t>(buffer.size() - 1);
 const uint32_t idx0 = (writeIdx - delayInt) & mask;
 ```
@@ -495,6 +529,10 @@ $$
 
 **Engineering check:** At $x_{\text{dB}} = T - W/2$, the middle branch equals $x_{\text{dB}}$ with derivative $1$; at $x_{\text{dB}} = T + W/2$, it equals $T + W/(2R)$ with derivative $1/R$. Both value and slope are $C^1$-continuous everywhere.
 
+![Figure 10: Static transfer curves showing unity gain below threshold, hard vs. 12text{ dB} quadratic](./figures/10-compressor-transfer-curves.png)
+
+*Figure 10: Static transfer curves showing unity gain below threshold, hard vs. $12\text{ dB}$ quadratic soft knee, and the telltale ratio collapse caused by placing a clipper ahead of the compressor detector.*
+
 ### Sidechain HPF, True Lookahead, and Stereo Linking
 
 - **Sidechain High-Pass Filter:** Sub-bass energy carries huge amplitude. A sidechain HPF ($60$–$150\text{ Hz}$) prevents a kick drum from pumping the entire stereo bus.
@@ -509,7 +547,7 @@ $$
 
 Asked for a sawtooth oscillator, an agent typically writes one line:
 
-``` {.c++ language="C++"}
+```cpp
 float naiveSaw = 2.0f * phase - 1.0f; // Aliases heavily
 ```
 
@@ -532,7 +570,11 @@ $$
 
 **Engineering check:** A naive sawtooth $y_{\text{naive}}(t) = 2t - 1$ jumps downward by $2$ as $t$ wraps from $1^-$ to $0^+$. Subtracting $\operatorname{polyBLEP}(t, dt)$ shifts $t \to 1^-$ from $+1$ down to $0$ and $t \to 0^+$ from $-1$ up to $0$, making both value and slope continuous across the wrap and reducing aliasing by $20$–$40\text{ dB}$ at negligible CPU cost.
 
-``` {.c++ language="C++"}
+![Figure 11: PolyBLEP band-limiting replaces the infinite-bandwidth jump at t = 1.0 with a smooth 2-sam](./figures/11-polyblep-transition.png)
+
+*Figure 11: PolyBLEP band-limiting replaces the infinite-bandwidth jump at $t = 1.0$ with a smooth 2-sample polynomial transition.*
+
+```cpp
 inline double polyBlep(double t, double dt) noexcept {
     if (t < dt) {
         const double u = t / dt;
@@ -599,7 +641,11 @@ $$
 N \ge B + M - 1
 $$
 
-the plot illustrates the OLA pipeline.
+The diagram below illustrates the OLA pipeline.
+
+![Figure 12: Overlap-Add (OLA) linear convolution pipeline. Choosing N ge B + M - 1 prevents circular t](./figures/12-overlap-add-convolution.png)
+
+*Figure 12: Overlap-Add (OLA) linear convolution pipeline. Choosing $N \ge B + M - 1$ prevents circular time-domain wraparound.*
 
 **Burst latency:** With a $2048$-point FFT at $B = 64$, 31 callbacks only buffer input, and the 32nd does the entire FFT and complex multiply. Average CPU can read 5%, but that one callback can exceed the $1.33\text{ ms}$ deadline and drop audio.
 
@@ -630,6 +676,10 @@ Always anchor tempo-synced LFOs and delays to host musical position (PPQ) when t
 ### Sample-Accurate Sub-Block Event Splitting
 
 If a host delivers a 256-sample buffer containing a cutoff jump at sample offset $103$ and a MIDI Note-On at offset $188$, applying both at offset $0$ introduces timing jitter up to an entire buffer length. Split the callback at the sorted event timestamps.
+
+![Figure 13: Sample-accurate event splitting divides one 256-sample callback into three exact sub-block](./figures/13-sample-accurate-subblocking.png)
+
+*Figure 13: Sample-accurate event splitting divides one 256-sample callback into three exact sub-blocks so timing is invariant to host buffer size.*
 
 ### MIDI Voice Contracts and Non-Destructive Resets
 
@@ -699,11 +749,19 @@ A plugin can pass RealtimeSanitizer and still crackle with 16 voices and $4\time
 
 Suppose a plugin averages $0.25\text{ ms}$ per callback at $64$ samples / $48\text{ kHz}$ ($T_{\text{budget}} = 1.333\text{ ms}$), yet spikes to $1.65\text{ ms}$ once every 32 callbacks because of an unpartitioned FFT, a cache-thrashing preset swap, or denormal microcode traps. Average CPU looks fine, but audio still drops out. Always record **median, p99, p99.9, and observed maximum** callback durations, plus deadline exceedance counts.
 
+![Figure 14: Why mean CPU misleads: the bursty processor has lower average latency than the determinist](./figures/14-tail-latency-vs-mean.png)
+
+*Figure 14: Why mean CPU misleads: the bursty processor has lower average latency than the deterministic core, yet triggers audio dropouts whenever tail spikes cross the $1.33\text{ ms}$ deadline.*
+
 ### SIMD Dependencies and AoS vs. SoA Memory Layout
 
 Modern CPUs execute 4 to 8 floating-point operations per instruction via SIMD (NEON, SSE/AVX). Independent sample loops (`out[i] = in[i] * gain`) auto-vectorize cleanly. Recursive IIR filters ($y[n] = a x[n] + b y[n-1]$) carry a sample-to-sample data dependency that blocks horizontal vectorization across time.
 
 The standard solution is to vectorize *across parallel channels or synth voices* using a **Structure of Arrays (SoA)** memory layout rather than an **Array of Structures (AoS)** layout. Storing 4 or 8 voice phases contiguously lets one SIMD register advance all 4 or 8 voices simultaneously with minimal cache misses.
+
+![Figure 15: Memory layout comparison for 4 polyphonic voices. SoA packs identical fields contiguously](./figures/15-aos-vs-soa-simd.png)
+
+*Figure 15: Memory layout comparison for 4 polyphonic voices. SoA packs identical fields contiguously so one SIMD instruction updates 4 voices in parallel.*
 
 ### Hoisting Transcendentals and Disciplined Optimization
 
@@ -822,6 +880,10 @@ In a monolithic repository where UI widgets, preset XML, and filter math share f
 
 In **Zone 1 (`dsp_core/`)**, keep each file a small, dependency-free, single-purpose C++20 header that you can audit line by line in a few minutes. In **Zone 2 (`plugin_shell/`)**, let the agent generate APVTS parameter trees, preset serialization, CMake/CI pipelines, and UI components at full speed.
 
+![Figure 16: End-to-end Spec-Driven Agentic DSP workflow. Failures at Gate 3 loop strictly back to Zone](./figures/16-spec-driven-workflow.png)
+
+*Figure 16: End-to-end Spec-Driven Agentic DSP workflow. Failures at Gate 3 loop strictly back to Zone 1 math—never to weakening tests.*
+
 ### The Four Anti-Sycophancy Rules for Agent Prompts
 
 1.  **Spec Before Code:** Zero C++ edits until `dsp-spec.md` is approved.
@@ -911,7 +973,7 @@ With boilerplate automated, sanitizers on the audio thread, and the harness catc
 
 This header-only C++20 Zone 1 module applies the main principles of this book: independent multi-channel state (no silent stereo-to-mono collapse), cached transcendental coefficients, clamped time constants, per-sample parameter smoothing, overflow-proof ADAA1 saturation (noting its $0.5$-sample group delay), sample-rate-invariant DC blocking, portable denormal protection, and safe sub-blocking.
 
-``` {.c++ language="C++"}
+```cpp
 #pragma once
 #include <algorithm>
 #include <array>
